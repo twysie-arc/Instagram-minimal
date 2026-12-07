@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      2.8
+// @version      2.9
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_registerMenuCommand
+// @grant        GM_info
 // @homepageURL  https://github.com/twysie-arc/instagram-minimal
 // @updateURL    https://raw.githubusercontent.com/twysie-arc/instagram-minimal/main/Instagram-minimal.user.js
 // @downloadURL  https://raw.githubusercontent.com/twysie-arc/instagram-minimal/main/Instagram-minimal.user.js
@@ -155,6 +156,12 @@
     // Notice when an Instagram update seems to have broken something
     '#igmin-health { position: fixed; top: 8px; left: 8px; right: 8px; z-index: 2147483646; background: #222; color: #fff; font: 13px/1.45 system-ui, sans-serif !important; padding: 10px 40px 10px 12px; border-radius: 8px; }',
     '#igmin-health .igmin-close { position: absolute; top: 2px; right: 4px; background: none; border: 0; color: #fff; font: 22px/1 system-ui, sans-serif !important; padding: 8px; }',
+    '#igmin-form { position: fixed; left: 12px; right: 12px; top: 20%; z-index: 2147483646; background: #fff; color: #000; border-radius: 12px; padding: 18px; font: 15px/1.4 system-ui, sans-serif !important; }',
+    '#igmin-form-back { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483645; background: rgba(0,0,0,0.5); }',
+    '#igmin-form textarea { display: block; width: 100%; box-sizing: border-box; min-height: 110px; margin: 10px 0 12px; padding: 10px; border: 1px solid #bbb; border-radius: 8px; font: 15px/1.4 system-ui, sans-serif !important; }',
+    '#igmin-form button { border: 0; border-radius: 6px; padding: 10px 16px; font: 600 14px/1 system-ui, sans-serif !important; margin-right: 8px; }',
+    '#igmin-form .igmin-send { background: #000; color: #fff; }',
+    '#igmin-form .igmin-cancel { background: #eee; color: #000; }',
     '#igmin-health .igmin-report { display: inline-block; margin-top: 8px; background: #fff; color: #000; border: 0; border-radius: 6px; font: 600 13px/1 system-ui, sans-serif !important; padding: 9px 14px; }',
     // Reels links, Explore links, like counts
     'a[href="/reels/"], a[href$="/reels/"], a[href^="/reel/"], a[href^="/explore/"], a[href*="/liked_by/"] { display: none !important; }',
@@ -658,14 +665,20 @@
     healthTimer = setTimeout(healthCheck, HEALTH_DELAY_MS);
   }
 
-  function healthCheck() {
-    if (location.pathname !== '/') return;
-    if (gateEl || document.visibilityState !== 'visible') { scheduleHealth(); return; }
+  function currentProblems() {
     var problems = [];
+    if (location.pathname !== '/') return problems;
     if (!document.querySelector('article')) problems.push('the feed');
     if (!document.querySelector('[data-igmin-row]')) problems.push('the bottom menu (hidden icons may be back)');
     if (!document.getElementById('igmin-create') && !nativeCreate()) problems.push('the create button');
     if (apiState === 'failed') problems.push('the stories row');
+    return problems;
+  }
+
+  function healthCheck() {
+    if (location.pathname !== '/') return;
+    if (gateEl || document.visibilityState !== 'visible') { scheduleHealth(); return; }
+    var problems = currentProblems();
     if (!problems.length) return;
     var key = today() + ':' + problems.join(',');
     try { if (localStorage.getItem('igmin_health') === key) return; } catch (e) {}
@@ -732,14 +745,64 @@
     return JSON.stringify(info, null, 1);
   }
 
-  function reportUrl(problems) {
-    var title = 'Auto-report: ' + problems.join(', ');
-    var body = 'Sent from the Report button in Instagram minimal.\n\n```json\n' +
-      diagnostics(problems) + '\n```\n\nAnything else you noticed (optional):\n';
+  function reportUrl(problems, description) {
+    var title = description
+      ? 'Report: ' + description.replace(/\s+/g, ' ').slice(0, 70)
+      : 'Auto-report: ' + problems.join(', ');
+    var body = (description
+      ? 'Sent from "Report a problem" in Instagram minimal.\n\nWhat Ty sees:\n' + description + '\n\n'
+      : 'Sent from the Report button in Instagram minimal.\n\n') +
+      '```json\n' + diagnostics(problems) + '\n```\n\nAnything else you noticed (optional):\n';
     if (body.length > 6000) body = body.slice(0, 6000);
     return 'https://github.com/' + REPO + '/issues/new?labels=auto-report&title=' +
       encodeURIComponent(title) + '&body=' + encodeURIComponent(body);
   }
+
+  // ---------- "Report a problem" in Violentmonkey's menu ----------
+  function openReportForm() {
+    if (document.getElementById('igmin-form')) return;
+    var back = document.createElement('div');
+    back.id = 'igmin-form-back';
+    var form = document.createElement('div');
+    form.id = 'igmin-form';
+    var title = document.createElement('div');
+    title.style.fontWeight = '600';
+    title.textContent = 'What is not working?';
+    var hint = document.createElement('div');
+    hint.style.cssText = 'font-size: 13px; opacity: 0.65; margin-top: 4px;';
+    hint.textContent = 'Describe what you see. The page structure is added automatically, nothing personal.';
+    var text = document.createElement('textarea');
+    text.placeholder = 'e.g. posts keep loading and never appear';
+    var send = document.createElement('button');
+    send.className = 'igmin-send';
+    send.textContent = 'Continue to GitHub';
+    var cancel = document.createElement('button');
+    cancel.className = 'igmin-cancel';
+    cancel.textContent = 'Cancel';
+    function close() { form.remove(); back.remove(); }
+    send.addEventListener('click', function () {
+      var d = text.value.trim();
+      if (!d) { text.focus(); return; }
+      window.open(reportUrl(currentProblems(), d), '_blank');
+      close();
+    });
+    cancel.addEventListener('click', close);
+    back.addEventListener('click', close);
+    form.appendChild(title);
+    form.appendChild(hint);
+    form.appendChild(text);
+    form.appendChild(send);
+    form.appendChild(cancel);
+    document.documentElement.appendChild(back);
+    document.documentElement.appendChild(form);
+    text.focus();
+  }
+
+  try {
+    if (typeof GM_registerMenuCommand === 'function') {
+      GM_registerMenuCommand('Report a problem', openReportForm);
+    }
+  } catch (e) {}
 
   scheduleHealth();
   setInterval(function () {
