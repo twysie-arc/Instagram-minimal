@@ -1,9 +1,9 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      2.7
+// @version      2.8
 // @noframes
-// @description  Calm Instagram web: following-only feed capped at 5 posts per day, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
+// @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
 // @run-at       document-start
 // @grant        none
@@ -16,7 +16,7 @@
   'use strict';
 
   // ---------- Settings ----------
-  var POST_LIMIT = 5;                       // feed posts you can see per day
+  var POST_LIMIT = 5;                       // newest posts shown in the feed
   var HOME_FEED = '/?variant=following';    // feed with only accounts you follow
   var DM_HOME = '/direct/inbox/';
 
@@ -154,13 +154,16 @@
     '#igmin-create a { display: flex; align-items: center; justify-content: center; padding: 10px; color: inherit !important; }',
     // Notice when an Instagram update seems to have broken something
     '#igmin-health { position: fixed; top: 8px; left: 8px; right: 8px; z-index: 2147483646; background: #222; color: #fff; font: 13px/1.45 system-ui, sans-serif !important; padding: 10px 40px 10px 12px; border-radius: 8px; }',
-    '#igmin-health button { position: absolute; top: 2px; right: 4px; background: none; border: 0; color: #fff; font: 22px/1 system-ui, sans-serif !important; padding: 8px; }',
+    '#igmin-health .igmin-close { position: absolute; top: 2px; right: 4px; background: none; border: 0; color: #fff; font: 22px/1 system-ui, sans-serif !important; padding: 8px; }',
+    '#igmin-health .igmin-report { display: inline-block; margin-top: 8px; background: #fff; color: #000; border: 0; border-radius: 6px; font: 600 13px/1 system-ui, sans-serif !important; padding: 9px 14px; }',
     // Reels links, Explore links, like counts
     'a[href="/reels/"], a[href$="/reels/"], a[href^="/reel/"], a[href^="/explore/"], a[href*="/liked_by/"] { display: none !important; }',
     // The pause screen before Instagram opens
     '#igmin-gate { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483647; background: #000; color: #d8d8d8; display: flex; align-items: center; justify-content: center; opacity: 1; transition: opacity 0.8s ease !important; }',
     '#igmin-gate .igmin-box { text-align: center; padding: 0 32px; }',
-    '#igmin-gate .igmin-text { font: italic 300 clamp(26px, 7vw, 42px)/1.3 Georgia, "Times New Roman", serif; letter-spacing: 0.02em; opacity: 0; animation: igmin-in 2.5s ease forwards !important; }',
+    '#igmin-gate .igmin-text { font: italic 300 clamp(26px, 7vw, 42px)/1.3 Georgia, "Times New Roman", serif !important; letter-spacing: 0.02em; opacity: 0; animation: igmin-in 1.8s ease forwards !important; }',
+    '#igmin-gate .igmin-big { font-size: clamp(34px, 10vw, 60px) !important; animation: igmin-in 1.8s ease forwards, igmin-out 0.9s ease forwards !important; animation-delay: 0s, var(--igmin-out-at, 4s) !important; }',
+    '@keyframes igmin-out { to { opacity: 0; } }',
     '#igmin-gate .igmin-line { height: 1px; width: 120px; margin: 40px auto 0; background: #666; transform-origin: left center; animation: igmin-line 10s linear forwards !important; }',
     '@keyframes igmin-in { to { opacity: 1; } }',
     '@keyframes igmin-line { from { transform: scaleX(1); } to { transform: scaleX(0); } }'
@@ -171,6 +174,8 @@
   var GATE_SECONDS = 10;          // how long the screen stays
   var GATE_COOLDOWN_MIN = 2;      // after a finished pause, fresh opens within this time skip it
   var GATE_AWAY_MIN = 3;          // away from Instagram this long = opening it again
+  var GATE_FIRST_SECONDS = 5;     // how long the first line stays before the question
+  var GATE_FIRST = 'The next day was yesterday.';
   var GATE_TEXT = 'What are you here for?';
   var gateEl = null;
 
@@ -205,12 +210,19 @@
     gate.id = 'igmin-gate';
     var box = document.createElement('div');
     box.className = 'igmin-box';
+    var first = document.createElement('div');
+    first.className = 'igmin-text igmin-big';
+    first.textContent = GATE_FIRST;
+    first.style.setProperty('--igmin-out-at', Math.max(0, GATE_FIRST_SECONDS - 0.9) + 's');
     var text = document.createElement('div');
     text.className = 'igmin-text';
     text.textContent = GATE_TEXT;
+    text.style.display = 'none';
     var line = document.createElement('div');
     line.className = 'igmin-line';
-    line.style.setProperty('animation-duration', GATE_SECONDS + 's', 'important');
+    line.style.display = 'none';
+    line.style.setProperty('animation-duration', Math.max(1, GATE_SECONDS - GATE_FIRST_SECONDS) + 's', 'important');
+    box.appendChild(first);
     box.appendChild(text);
     box.appendChild(line);
     gate.appendChild(box);
@@ -218,7 +230,15 @@
     gateEl = gate;
 
     var start = Date.now();
+    var secondShown = false;
     var timer = setInterval(function () {
+      // Second screen: the question, with the shrinking line.
+      if (!secondShown && Date.now() - start >= GATE_FIRST_SECONDS * 1000) {
+        secondShown = true;
+        first.style.display = 'none';
+        text.style.display = '';
+        line.style.display = '';
+      }
       // If the page removed the screen while it should be up, put it back.
       if (!gate.isConnected && Date.now() - start < GATE_SECONDS * 1000) {
         document.documentElement.appendChild(gate);
@@ -228,7 +248,7 @@
       try { localStorage.setItem('igmin_gate', String(Date.now())); } catch (e) {}
       gate.style.opacity = '0';
       setTimeout(function () { gate.remove(); gateEl = null; }, 900);
-    }, 250);
+    }, 100);
   }
 
   // Shown when you open Instagram, never when you move around inside it
@@ -376,24 +396,8 @@
     respaceRow(row);
   }
 
-  // ---------- Daily feed limit ----------
-  function today() {
-    var d = new Date();
-    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
-  }
-
-  function loadSeen() {
-    try {
-      var data = JSON.parse(localStorage.getItem('igmin') || '{}');
-      if (data.day === today() && Array.isArray(data.ids)) return data.ids;
-    } catch (e) {}
-    return [];
-  }
-
-  function saveSeen(ids) {
-    try { localStorage.setItem('igmin', JSON.stringify({ day: today(), ids: ids })); } catch (e) {}
-  }
-
+  // ---------- Feed: the newest posts only ----------
+  // Shows the first POST_LIMIT posts of the following feed, then the page ends.
   function postId(article) {
     var a = article.querySelector('a[href*="/p/"]');
     if (!a) return null;
@@ -418,52 +422,42 @@
     return node.parentElement === container ? node : article;
   }
 
+  function setHidden(el, hidden) {
+    if (hidden) el.style.setProperty('display', 'none', 'important');
+    else if (el.style.getPropertyValue('display') === 'none') el.style.removeProperty('display');
+  }
+
   function limitFeed() {
     if (location.pathname !== '/') return;
-    var seen = loadSeen();
-    var changed = false;
     var container = feedContainer();
+    var shown = 0;
     var lastShown = null;
 
-    function show(article) {
-      article.style.removeProperty('display');
-      var slot = feedSlot(article, container);
-      if (slot !== article) slot.style.removeProperty('display');
-    }
-    function hide(article) {
-      feedSlot(article, container).style.setProperty('display', 'none', 'important');
-    }
-
     document.querySelectorAll('article').forEach(function (article) {
+      var slot = feedSlot(article, container);
       // Reels that show up in the feed never count and never show.
-      if (article.querySelector('a[href*="/reel/"]')) { hide(article); return; }
-      var id = postId(article);
-      // Not loaded yet: keep hidden until we know which post it is.
-      if (!id) { hide(article); return; }
-      if (seen.indexOf(id) !== -1) {
-        show(article);
-        lastShown = article;
-      } else if (seen.length < POST_LIMIT) {
-        seen.push(id);
-        changed = true;
-        show(article);
-        lastShown = article;
+      if (article.querySelector('a[href*="/reel/"]')) { setHidden(slot, true); return; }
+      if (shown < POST_LIMIT) {
+        shown++;
+        setHidden(slot, false);
+        if (slot !== article) setHidden(article, false);
+        lastShown = slot;
       } else {
-        hide(article);
+        setHidden(slot, true);
       }
     });
 
-    if (changed) saveSeen(seen);
-
-    // After the last allowed post the page simply ends: hide everything that follows
-    // (extra posts, loading spinners, empty space).
-    if (lastShown && container && seen.length >= POST_LIMIT) {
-      var next = feedSlot(lastShown, container).nextElementSibling;
-      while (next) {
-        next.style.setProperty('display', 'none', 'important');
-        next = next.nextElementSibling;
-      }
+    // Once the posts are there, the page simply ends: nothing after the last one
+    // (more posts, loading spinner, empty space). Until then the spinner stays.
+    if (container && lastShown && shown >= POST_LIMIT) {
+      var next = lastShown.nextElementSibling;
+      while (next) { setHidden(next, true); next = next.nextElementSibling; }
     }
+  }
+
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
   }
 
   // ---------- Stories: plain list of names ----------
@@ -655,6 +649,7 @@
 
   // ---------- Update check: tells you when Instagram changed something ----------
   var HEALTH_DELAY_MS = 8000;
+  var REPO = 'twysie-arc/instagram-minimal';
   var healthTimer = null;
   var lastHref = location.href;
 
@@ -681,9 +676,21 @@
     if (document.getElementById('igmin-health')) return;
     var box = document.createElement('div');
     box.id = 'igmin-health';
-    box.textContent = 'Instagram minimal: ' + problems.join(', ') +
-      ' stopped working, probably after an Instagram update. Tell Claude what you see.';
+    var msg = document.createElement('div');
+    msg.textContent = 'Instagram minimal: ' + problems.join(', ') +
+      ' stopped working, probably after an Instagram update.';
+    box.appendChild(msg);
+    var report = document.createElement('button');
+    report.className = 'igmin-report';
+    report.textContent = 'Report';
+    report.addEventListener('click', function () {
+      try { localStorage.setItem('igmin_health', key); } catch (e) {}
+      window.open(reportUrl(problems), '_blank');
+      box.remove();
+    });
+    box.appendChild(report);
     var close = document.createElement('button');
+    close.className = 'igmin-close';
     close.textContent = '×';
     close.setAttribute('aria-label', 'Dismiss');
     close.addEventListener('click', function () {
@@ -692,6 +699,46 @@
     });
     box.appendChild(close);
     document.documentElement.appendChild(box);
+  }
+
+  // What Claude needs to repair the script: the page's structure, no personal data
+  // (icon labels and counts only, no usernames, no links, no post content).
+  function diagnostics(problems) {
+    var labels = [];
+    document.querySelectorAll('svg[aria-label]').forEach(function (svg) {
+      var l = (svg.getAttribute('aria-label') || '').trim();
+      if (l && l.length < 40 && labels.indexOf(l) === -1) labels.push(l);
+    });
+    var bar = document.querySelector('[data-igmin-row]');
+    var barLabels = [];
+    if (bar) bar.querySelectorAll('svg[aria-label]').forEach(function (svg) { barLabels.push(svg.getAttribute('aria-label')); });
+    var info = {
+      script: (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || 'unknown',
+      problems: problems,
+      page: location.pathname + location.search,
+      screen: window.innerWidth + 'x' + window.innerHeight,
+      articles: document.querySelectorAll('article').length,
+      postLinks: document.querySelectorAll('a[href*="/p/"]').length,
+      storyLinks: document.querySelectorAll('a[href^="/stories/"]').length,
+      storiesRequest: apiState,
+      bottomBarFound: !!bar,
+      bottomBarIcons: barLabels,
+      createFound: !!nativeCreate(),
+      dialogs: document.querySelectorAll('[role="dialog"]').length,
+      navElements: document.querySelectorAll('nav').length,
+      iconLabels: labels.slice(0, 60),
+      browser: navigator.userAgent
+    };
+    return JSON.stringify(info, null, 1);
+  }
+
+  function reportUrl(problems) {
+    var title = 'Auto-report: ' + problems.join(', ');
+    var body = 'Sent from the Report button in Instagram minimal.\n\n```json\n' +
+      diagnostics(problems) + '\n```\n\nAnything else you noticed (optional):\n';
+    if (body.length > 6000) body = body.slice(0, 6000);
+    return 'https://github.com/' + REPO + '/issues/new?labels=auto-report&title=' +
+      encodeURIComponent(title) + '&body=' + encodeURIComponent(body);
   }
 
   scheduleHealth();
