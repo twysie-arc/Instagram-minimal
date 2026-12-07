@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      2.9
+// @version      3.0
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -136,7 +136,9 @@
   var FONT = 'Georgia, "Times New Roman", serif';   // one calm font for everything
   style.textContent = [
     // While you create a post or story, Instagram looks and behaves exactly as normal.
-    'html:not(.igmin-create) *, html:not(.igmin-create) *::before, html:not(.igmin-create) *::after { animation: none !important; transition: none !important; box-shadow: none !important; text-shadow: none !important; }',
+    'html:not(.igmin-create) *, html:not(.igmin-create) *::before, html:not(.igmin-create) *::after { transition: none !important; box-shadow: none !important; text-shadow: none !important; }',
+    // No animations, except loading spinners, so you can see that something is still loading.
+    'html:not(.igmin-create) *:not(.igmin-anim):not(.igmin-anim *):not(.igmin-anim-wrap), html:not(.igmin-create) *:not(.igmin-anim):not(.igmin-anim *):not(.igmin-anim-wrap)::before, html:not(.igmin-create) *:not(.igmin-anim):not(.igmin-anim *):not(.igmin-anim-wrap)::after { animation: none !important; }',
     // Simple look: one serif font, no underlines, square images in posts
     'html:not(.igmin-create), html:not(.igmin-create) body, html:not(.igmin-create) body *:not(svg):not(svg *) { font-family: ' + FONT + ' !important; letter-spacing: 0.01em; }',
     'a { text-decoration: none !important; }',
@@ -640,6 +642,19 @@
     if (tray) tray.style.setProperty('display', 'none', 'important');
   }
 
+  // ---------- Loading spinners keep spinning ----------
+  var LOADING_LABEL = /^(wird geladen|l(ä|ae)dt|laden|loading)[\s.…]*$/i;
+  function markSpinners() {
+    document.querySelectorAll('[aria-label]:not(.igmin-anim), [role="progressbar"]:not(.igmin-anim), [data-visualcompletion="loading-state"]:not(.igmin-anim)').forEach(function (el) {
+      var label = el.getAttribute('aria-label') || '';
+      if (el.getAttribute('role') === 'progressbar' || el.getAttribute('data-visualcompletion') === 'loading-state' || LOADING_LABEL.test(label.trim())) {
+        el.classList.add('igmin-anim');
+        // The spin is sometimes set on the wrapper around the icon.
+        if (el.parentElement && el.parentElement !== document.body) el.parentElement.classList.add('igmin-anim-wrap');
+      }
+    });
+  }
+
   var scheduled = false;
   var observer = new MutationObserver(function () {
     if (scheduled) return;
@@ -650,6 +665,7 @@
       hideNav();
       limitFeed();
       buildStories();
+      markSpinners();
     });
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
