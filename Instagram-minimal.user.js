@@ -1,0 +1,701 @@
+// ==UserScript==
+// @name         Instagram minimal
+// @namespace    local.instagram.minimal
+// @version      2.7
+// @noframes
+// @description  Calm Instagram web: following-only feed capped at 5 posts per day, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
+// @match        https://www.instagram.com/*
+// @run-at       document-start
+// @grant        none
+// @homepageURL  https://github.com/twysie-arc/instagram-minimal
+// @updateURL    https://raw.githubusercontent.com/twysie-arc/instagram-minimal/main/Instagram-minimal.user.js
+// @downloadURL  https://raw.githubusercontent.com/twysie-arc/instagram-minimal/main/Instagram-minimal.user.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+
+  // ---------- Settings ----------
+  var POST_LIMIT = 5;                       // feed posts you can see per day
+  var HOME_FEED = '/?variant=following';    // feed with only accounts you follow
+  var DM_HOME = '/direct/inbox/';
+
+  // Paths that always redirect to your messages.
+  var BLOCKED = ['/explore', '/reels', '/reel/', '/directory', '/web/search'];
+
+  // Menu icons to hide (English + German). Home, Messages, Create and Profile stay.
+  var HIDE_LABELS = [
+    'search', 'explore', 'reels', 'notifications',
+    'suche', 'entdecken', 'benachrichtigungen'
+  ];
+  // Instagram's own create button, so it is never hidden and can be reused.
+  var CREATE_LABELS = ['new post', 'create', 'neuer beitrag', 'erstellen', 'beitrag erstellen'];
+
+  // ---------- Navigation helpers ----------
+  // Every page change the script makes is marked, so it never counts as "opening Instagram".
+  function go(url, replace) {
+    try { sessionStorage.setItem('igmin_nav', String(Date.now())); } catch (e) {}
+    if (replace) location.replace(url); else location.assign(url);
+  }
+
+  function cameFromInstagram() {
+    try {
+      var t = parseInt(sessionStorage.getItem('igmin_nav') || '0', 10);
+      if (t && Date.now() - t < 15000) return true;
+    } catch (e) {}
+    try {
+      var nav = performance.getEntriesByType('navigation')[0];
+      if (nav && (nav.type === 'reload' || nav.type === 'back_forward')) return true;
+    } catch (e) {}
+    try {
+      if (document.referrer && new URL(document.referrer).origin === location.origin) return true;
+    } catch (e) {}
+    return false;
+  }
+  var internalArrival = cameFromInstagram();
+  try { sessionStorage.removeItem('igmin_nav'); } catch (e) {}
+
+  // ---------- Reels sent to you from outside (WhatsApp etc.) ----------
+  // A reel link opened from another app may play, that one reel only.
+  function reelId(path) {
+    var m = path.match(/^\/reels?\/([A-Za-z0-9_-]+)/);
+    if (!m || m[1] === 'audio') return null;
+    return m[1];
+  }
+  function allowedReel() {
+    try { return sessionStorage.getItem('igmin_reel'); } catch (e) { return null; }
+  }
+  var openedReel = reelId(location.pathname);
+  var sharedReel = !!openedReel && !internalArrival;
+  if (sharedReel) { try { sessionStorage.setItem('igmin_reel', openedReel); } catch (e) {} }
+
+  // ---------- Redirects ----------
+  function isBlockedPath(path) {
+    var r = reelId(path);
+    if (r && r === allowedReel()) return false;
+    return BLOCKED.some(function (p) { return path.indexOf(p) === 0; });
+  }
+
+  function needsFollowingVariant(u) {
+    return u.pathname === '/' && u.searchParams.get('variant') !== 'following';
+  }
+
+  // Stories: you pick one person from the list; the viewer may never roll on to the next person.
+  function storyUser(path) {
+    var m = path.match(/^\/stories\/([^\/?#]+)/);
+    if (!m || m[1] === 'highlights') return null;
+    try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+  }
+
+  function storyBlocked(path) {
+    var u = storyUser(path);
+    if (!u) return false;
+    try { return sessionStorage.getItem('igmin_story_user') !== u; } catch (e) { return false; }
+  }
+
+  // A fresh page load of a story page counts as your deliberate choice.
+  try {
+    var openedUser = storyUser(location.pathname);
+    if (openedUser) sessionStorage.setItem('igmin_story_user', openedUser);
+  } catch (e) {}
+
+  function check() {
+    if (isBlockedPath(location.pathname)) {
+      go(DM_HOME, true);
+    } else if (needsFollowingVariant(new URL(location.href))) {
+      go(HOME_FEED, true);
+    } else if (storyBlocked(location.pathname)) {
+      go(HOME_FEED, true);
+    }
+  }
+  check();
+
+  // Instagram changes pages without reloading, so guard history changes too.
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var orig = history[name];
+    history[name] = function (state, title, url) {
+      if (url != null) {
+        try {
+          var u = new URL(url, location.href);
+          if (u.origin === location.origin) {
+            if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
+            if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
+            if (storyBlocked(u.pathname)) { go(HOME_FEED, true); return; }
+          }
+        } catch (e) {}
+      }
+      return orig.apply(this, arguments);
+    };
+  });
+  window.addEventListener('popstate', check);
+  setInterval(check, 1000);
+
+  // ---------- Black and white, calm ----------
+  var style = document.createElement('style');
+  var FONT = 'Georgia, "Times New Roman", serif';   // one calm font for everything
+  style.textContent = [
+    // While you create a post or story, Instagram looks and behaves exactly as normal.
+    'html:not(.igmin-create) *, html:not(.igmin-create) *::before, html:not(.igmin-create) *::after { animation: none !important; transition: none !important; box-shadow: none !important; text-shadow: none !important; }',
+    // Simple look: one serif font, no underlines, square images in posts
+    'html:not(.igmin-create), html:not(.igmin-create) body, html:not(.igmin-create) body *:not(svg):not(svg *) { font-family: ' + FONT + ' !important; letter-spacing: 0.01em; }',
+    'a { text-decoration: none !important; }',
+    'article img, article video { border-radius: 0 !important; }',
+    // Stories: a row of circles with names, swipe sideways
+    '#igmin-stories { display: flex; flex-direction: row; gap: 14px; overflow-x: auto; overflow-y: hidden; padding: 14px 16px; scrollbar-width: none; touch-action: pan-x; }',
+    '#igmin-stories::-webkit-scrollbar { display: none; }',
+    '#igmin-stories a { flex: 0 0 auto; width: 72px; display: flex; flex-direction: column; align-items: center; color: inherit !important; }',
+    '#igmin-stories .igmin-ring { width: 68px; height: 68px; border-radius: 50%; box-sizing: border-box; padding: 3px; }',
+    '#igmin-stories .igmin-dot { width: 100%; height: 100%; border-radius: 50%; box-sizing: border-box; background: #d4d4d4; border: 3px solid var(--igmin-bg, #fff); }',
+    '#igmin-stories .igmin-name { margin-top: 6px; font-size: 12px; max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }',
+    '#igmin-stories .igmin-msg { font-size: 14px; opacity: 0.6; padding: 8px 4px; align-self: center; }',
+    '#igmin-stories .igmin-dot.igmin-add { display: flex; align-items: center; justify-content: center; font: 300 30px/1 system-ui, sans-serif !important; color: #555; }',
+    // Create button in the bottom menu
+    '#igmin-create { display: flex; align-items: center; justify-content: center; }',
+    '#igmin-create a { display: flex; align-items: center; justify-content: center; padding: 10px; color: inherit !important; }',
+    // Notice when an Instagram update seems to have broken something
+    '#igmin-health { position: fixed; top: 8px; left: 8px; right: 8px; z-index: 2147483646; background: #222; color: #fff; font: 13px/1.45 system-ui, sans-serif !important; padding: 10px 40px 10px 12px; border-radius: 8px; }',
+    '#igmin-health button { position: absolute; top: 2px; right: 4px; background: none; border: 0; color: #fff; font: 22px/1 system-ui, sans-serif !important; padding: 8px; }',
+    // Reels links, Explore links, like counts
+    'a[href="/reels/"], a[href$="/reels/"], a[href^="/reel/"], a[href^="/explore/"], a[href*="/liked_by/"] { display: none !important; }',
+    // The pause screen before Instagram opens
+    '#igmin-gate { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483647; background: #000; color: #d8d8d8; display: flex; align-items: center; justify-content: center; opacity: 1; transition: opacity 0.8s ease !important; }',
+    '#igmin-gate .igmin-box { text-align: center; padding: 0 32px; }',
+    '#igmin-gate .igmin-text { font: italic 300 clamp(26px, 7vw, 42px)/1.3 Georgia, "Times New Roman", serif; letter-spacing: 0.02em; opacity: 0; animation: igmin-in 2.5s ease forwards !important; }',
+    '#igmin-gate .igmin-line { height: 1px; width: 120px; margin: 40px auto 0; background: #666; transform-origin: left center; animation: igmin-line 10s linear forwards !important; }',
+    '@keyframes igmin-in { to { opacity: 1; } }',
+    '@keyframes igmin-line { from { transform: scaleX(1); } to { transform: scaleX(0); } }'
+  ].join('\n');
+  document.documentElement.appendChild(style);
+
+  // ---------- Pause screen: "What are you here for?" ----------
+  var GATE_SECONDS = 10;          // how long the screen stays
+  var GATE_COOLDOWN_MIN = 2;      // after a finished pause, fresh opens within this time skip it
+  var GATE_AWAY_MIN = 3;          // away from Instagram this long = opening it again
+  var GATE_TEXT = 'What are you here for?';
+  var gateEl = null;
+
+  function gateRecentlyDone(minutes) {
+    try {
+      var last = parseInt(localStorage.getItem('igmin_gate') || '0', 10);
+      return !!last && Date.now() - last < minutes * 60000;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function lastActive() {
+    try { return parseInt(localStorage.getItem('igmin_active') || '0', 10); } catch (e) { return 0; }
+  }
+  function markActive() {
+    try { localStorage.setItem('igmin_active', String(Date.now())); } catch (e) {}
+  }
+  function awayLong() {
+    return Date.now() - lastActive() >= GATE_AWAY_MIN * 60000;
+  }
+
+  // True while you are making a post or story.
+  function isCreating() {
+    if (location.pathname.indexOf('/create') === 0) return true;
+    return !!document.querySelector('[role="dialog"] input[type="file"], [role="dialog"] canvas, [role="dialog"] textarea');
+  }
+
+  function showGate() {
+    if (gateEl || isCreating()) return;
+    var gate = document.createElement('div');
+    gate.id = 'igmin-gate';
+    var box = document.createElement('div');
+    box.className = 'igmin-box';
+    var text = document.createElement('div');
+    text.className = 'igmin-text';
+    text.textContent = GATE_TEXT;
+    var line = document.createElement('div');
+    line.className = 'igmin-line';
+    line.style.setProperty('animation-duration', GATE_SECONDS + 's', 'important');
+    box.appendChild(text);
+    box.appendChild(line);
+    gate.appendChild(box);
+    document.documentElement.appendChild(gate);
+    gateEl = gate;
+
+    var start = Date.now();
+    var timer = setInterval(function () {
+      // If the page removed the screen while it should be up, put it back.
+      if (!gate.isConnected && Date.now() - start < GATE_SECONDS * 1000) {
+        document.documentElement.appendChild(gate);
+      }
+      if (Date.now() - start < GATE_SECONDS * 1000) return;
+      clearInterval(timer);
+      try { localStorage.setItem('igmin_gate', String(Date.now())); } catch (e) {}
+      gate.style.opacity = '0';
+      setTimeout(function () { gate.remove(); gateEl = null; }, 900);
+    }, 250);
+  }
+
+  // Shown when you open Instagram, never when you move around inside it
+  // (chats -> home, reloads, back button). A shared reel or a story you picked skips it.
+  if (!storyUser(location.pathname) && !sharedReel) {
+    if (awayLong() || (!internalArrival && !gateRecentlyDone(GATE_COOLDOWN_MIN))) showGate();
+  }
+  markActive();
+  setInterval(function () {
+    if (document.visibilityState === 'visible') markActive();
+  }, 5000);
+
+  // Coming back to Instagram after a while counts as opening it again.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible') return;
+    if (awayLong()) showGate();
+    markActive();
+  });
+
+  // ---------- Hide menu icons ----------
+  var NAV_GAP = 28;                         // px between the remaining menu icons
+  var BACK_LABELS = ['back', 'zurück'];     // back arrow, hidden on the home feed only
+
+  // The menu item sits in a "slot" that is a direct child of the menu row.
+  // Hiding the slot (not just the link) is what lets the rest re-space evenly.
+  function slotOf(item) {
+    var node = item;
+    for (var i = 0; i < 6; i++) {
+      var parent = node.parentElement;
+      if (!parent) return null;
+      if (parent.childElementCount >= 2) return { slot: node, row: parent };
+      node = parent;
+    }
+    return null;
+  }
+
+  // Centre the remaining icons of the bottom bar, close together.
+  function respaceRow(row) {
+    if (row.getBoundingClientRect().top < window.innerHeight * 0.6) return; // bottom bar only
+    var cs = getComputedStyle(row);
+    var kids = Array.prototype.filter.call(row.children, function (c) {
+      return !c.hasAttribute('data-igmin-hidden');
+    });
+    if (cs.display.indexOf('flex') !== -1) {
+      if (cs.flexDirection.indexOf('row') !== 0) return;
+      row.style.setProperty('justify-content', 'center', 'important');
+      row.style.setProperty('gap', NAV_GAP + 'px', 'important');
+      kids.forEach(function (c) {
+        c.style.setProperty('flex', '0 0 auto', 'important');
+        c.style.setProperty('width', 'auto', 'important');
+        c.style.setProperty('min-width', '56px', 'important');
+      });
+    } else if (cs.display.indexOf('grid') !== -1) {
+      row.style.setProperty('grid-template-columns', 'repeat(' + kids.length + ', auto)', 'important');
+      row.style.setProperty('justify-content', 'center', 'important');
+      row.style.setProperty('column-gap', NAV_GAP + 'px', 'important');
+    } else {
+      return;
+    }
+    row.setAttribute('data-igmin-row', '1');
+  }
+
+  function hideNav() {
+    var onHome = location.pathname === '/';
+    var rows = [];
+    document.querySelectorAll('svg[aria-label]').forEach(function (svg) {
+      var label = (svg.getAttribute('aria-label') || '').trim().toLowerCase();
+      var isMenu = HIDE_LABELS.indexOf(label) !== -1;
+      var isBack = onHome && BACK_LABELS.indexOf(label) !== -1;
+      if (!isMenu && !isBack) return;
+      if (isMenu && svg.closest('main, [role="main"]')) return; // leave the content area alone
+      var item = svg.closest('a, [role="link"], [role="button"], button');
+      if (!item) return;
+      if (isBack) {
+        item.style.setProperty('display', 'none', 'important');
+        return;
+      }
+      var found = slotOf(item);
+      var slot = found ? found.slot : item;
+      slot.style.setProperty('display', 'none', 'important');
+      slot.setAttribute('data-igmin-hidden', '1');
+      if (found && !found.row.hasAttribute('data-igmin-row') && rows.indexOf(found.row) === -1) {
+        rows.push(found.row);
+      }
+    });
+    rows.forEach(respaceRow);
+    ensureCreate();
+  }
+
+  // ---------- Create button ----------
+  function nativeCreate() {
+    var found = null;
+    document.querySelectorAll('svg[aria-label]').forEach(function (svg) {
+      if (found || svg.closest('#igmin-create')) return;
+      var label = (svg.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (CREATE_LABELS.indexOf(label) === -1) return;
+      found = svg.closest('a, [role="link"], [role="button"], button');
+    });
+    return found;
+  }
+
+  // Opens Instagram's own create flow, exactly as normal.
+  function openCreate() {
+    var n = nativeCreate();
+    if (n) { n.click(); return; }
+    go('/create/select/', false);
+  }
+
+  function plusIcon() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(NS, 'svg');
+    [['width', '24'], ['height', '24'], ['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'],
+     ['stroke-width', '2'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round']].forEach(function (a) {
+      svg.setAttribute(a[0], a[1]);
+    });
+    var rect = document.createElementNS(NS, 'rect');
+    [['x', '3'], ['y', '3'], ['width', '18'], ['height', '18'], ['rx', '5']].forEach(function (a) { rect.setAttribute(a[0], a[1]); });
+    svg.appendChild(rect);
+    [['12', '8', '12', '16'], ['8', '12', '16', '12']].forEach(function (c) {
+      var l = document.createElementNS(NS, 'line');
+      l.setAttribute('x1', c[0]); l.setAttribute('y1', c[1]); l.setAttribute('x2', c[2]); l.setAttribute('y2', c[3]);
+      svg.appendChild(l);
+    });
+    return svg;
+  }
+
+  // Puts a create button in the middle of the bottom menu if Instagram has none there.
+  function ensureCreate() {
+    var row = document.querySelector('[data-igmin-row]');
+    if (!row || row.querySelector('#igmin-create')) return;
+    var native = nativeCreate();
+    if (native && row.contains(native)) return;
+    var slot = document.createElement('div');
+    slot.id = 'igmin-create';
+    var a = document.createElement('a');
+    a.href = '#';
+    a.setAttribute('aria-label', 'Create');
+    a.appendChild(plusIcon());
+    a.addEventListener('click', function (e) { e.preventDefault(); openCreate(); });
+    slot.appendChild(a);
+    var kids = Array.prototype.filter.call(row.children, function (c) {
+      return !c.hasAttribute('data-igmin-hidden');
+    });
+    row.insertBefore(slot, kids[Math.floor(kids.length / 2)] || null);
+    respaceRow(row);
+  }
+
+  // ---------- Daily feed limit ----------
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  }
+
+  function loadSeen() {
+    try {
+      var data = JSON.parse(localStorage.getItem('igmin') || '{}');
+      if (data.day === today() && Array.isArray(data.ids)) return data.ids;
+    } catch (e) {}
+    return [];
+  }
+
+  function saveSeen(ids) {
+    try { localStorage.setItem('igmin', JSON.stringify({ day: today(), ids: ids })); } catch (e) {}
+  }
+
+  function postId(article) {
+    var a = article.querySelector('a[href*="/p/"]');
+    if (!a) return null;
+    var m = a.getAttribute('href').match(/\/p\/([^\/?#]+)/);
+    return m ? m[1] : null;
+  }
+
+  // The feed: find the block that holds all posts, and the wrapper of each post in it.
+  function feedContainer() {
+    var arts = document.querySelectorAll('article');
+    if (arts.length < 2) return null;
+    var node = arts[0].parentElement;
+    while (node && !node.contains(arts[1])) node = node.parentElement;
+    if (!node || node === document.body || node === document.documentElement) return null;
+    return node;
+  }
+
+  function feedSlot(article, container) {
+    if (!container) return article;
+    var node = article;
+    while (node.parentElement && node.parentElement !== container) node = node.parentElement;
+    return node.parentElement === container ? node : article;
+  }
+
+  function limitFeed() {
+    if (location.pathname !== '/') return;
+    var seen = loadSeen();
+    var changed = false;
+    var container = feedContainer();
+    var lastShown = null;
+
+    function show(article) {
+      article.style.removeProperty('display');
+      var slot = feedSlot(article, container);
+      if (slot !== article) slot.style.removeProperty('display');
+    }
+    function hide(article) {
+      feedSlot(article, container).style.setProperty('display', 'none', 'important');
+    }
+
+    document.querySelectorAll('article').forEach(function (article) {
+      // Reels that show up in the feed never count and never show.
+      if (article.querySelector('a[href*="/reel/"]')) { hide(article); return; }
+      var id = postId(article);
+      // Not loaded yet: keep hidden until we know which post it is.
+      if (!id) { hide(article); return; }
+      if (seen.indexOf(id) !== -1) {
+        show(article);
+        lastShown = article;
+      } else if (seen.length < POST_LIMIT) {
+        seen.push(id);
+        changed = true;
+        show(article);
+        lastShown = article;
+      } else {
+        hide(article);
+      }
+    });
+
+    if (changed) saveSeen(seen);
+
+    // After the last allowed post the page simply ends: hide everything that follows
+    // (extra posts, loading spinners, empty space).
+    if (lastShown && container && seen.length >= POST_LIMIT) {
+      var next = feedSlot(lastShown, container).nextElementSibling;
+      while (next) {
+        next.style.setProperty('display', 'none', 'important');
+        next = next.nextElementSibling;
+      }
+    }
+  }
+
+  // ---------- Stories: plain list of names ----------
+  var apiNames = null;       // usernames from Instagram's own stories request
+  var apiState = 'idle';     // idle | loading | done | failed
+
+  // The following-only feed has no stories row, so ask for the list the same way
+  // Instagram's own page does (an unofficial request that may change without notice).
+  function fetchStoryNames() {
+    if (apiState !== 'idle') return;
+    apiState = 'loading';
+    fetch('/api/v1/feed/reels_tray/', {
+      credentials: 'include',
+      headers: { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest' }
+    }).then(function (r) {
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      var out = [];
+      var have = {};
+      (data.tray || []).forEach(function (t) {
+        var u = t && t.user && t.user.username;
+        if (!u || t.ad_id || have[u]) return;
+        have[u] = true;
+        var unseen = !(t.seen && t.latest_reel_media && t.seen >= t.latest_reel_media);
+        out.push({ name: u, unseen: unseen });
+      });
+      apiNames = out;
+      apiState = 'done';
+      buildStories();
+    }).catch(function () {
+      apiState = 'failed';
+      buildStories();
+    });
+  }
+
+  // The whole stories row: the smallest block holding all story links, plus plain wrappers.
+  function findTray(links) {
+    var container = links[0];
+    var coversAll = false;
+    while (container.parentElement && container.parentElement !== document.body &&
+           container.parentElement.tagName !== 'MAIN') {
+      var p = container.parentElement;
+      if (p.querySelector('article')) break;
+      if (!coversAll) {
+        container = p;
+        coversAll = links.every(function (a) { return p.contains(a); });
+        continue;
+      }
+      if (p.childElementCount === 1) { container = p; continue; }
+      break;
+    }
+    return container;
+  }
+
+  function pageBackground() {
+    var els = [document.body, document.documentElement];
+    for (var i = 0; i < els.length; i++) {
+      if (!els[i]) continue;
+      var c = getComputedStyle(els[i]).backgroundColor;
+      if (c && c !== 'transparent' && c !== 'rgba(0, 0, 0, 0)') return c;
+    }
+    return '#fff';
+  }
+
+  // "Your story": opens Instagram's normal story creation.
+  function openStoryCreate() {
+    var own = null;
+    document.querySelectorAll('button, [role="button"], a').forEach(function (el) {
+      if (own || el.closest('#igmin-stories')) return;
+      var t = (el.textContent || '').trim().toLowerCase();
+      if (t === 'your story' || t === 'deine story') own = el;
+    });
+    if (own) { own.click(); return; }
+    go('/create/story/', false);
+  }
+
+  function yourStoryItem() {
+    var a = document.createElement('a');
+    a.href = '#';
+    var ring = document.createElement('div');
+    ring.className = 'igmin-ring';
+    ring.style.background = '#c7c7c7';
+    var dot = document.createElement('div');
+    dot.className = 'igmin-dot igmin-add';
+    dot.textContent = '+';
+    ring.appendChild(dot);
+    var name = document.createElement('div');
+    name.className = 'igmin-name';
+    name.textContent = 'Your story';
+    a.appendChild(ring);
+    a.appendChild(name);
+    a.addEventListener('click', function (e) { e.preventDefault(); openStoryCreate(); });
+    return a;
+  }
+
+  function renderStories(list, items, message) {
+    var key = message ? 'msg:' + message : items.map(function (i) { return i.name + (i.unseen ? '+' : '-'); }).join('|');
+    if (list.getAttribute('data-names') === key) return;
+    list.setAttribute('data-names', key);
+    list.style.setProperty('--igmin-bg', pageBackground());
+    while (list.firstChild) list.removeChild(list.firstChild);
+    list.appendChild(yourStoryItem());
+    if (message) {
+      var m = document.createElement('div');
+      m.className = 'igmin-msg';
+      m.textContent = 'Stories: ' + message;
+      list.appendChild(m);
+      return;
+    }
+    items.forEach(function (item) {
+      var a = document.createElement('a');
+      a.href = '/stories/' + encodeURIComponent(item.name) + '/';
+      var ring = document.createElement('div');
+      ring.className = 'igmin-ring';
+      ring.style.background = item.unseen
+        ? 'linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888)'
+        : '#c7c7c7';
+      var dot = document.createElement('div');
+      dot.className = 'igmin-dot';
+      ring.appendChild(dot);
+      var name = document.createElement('div');
+      name.className = 'igmin-name';
+      name.textContent = item.name;
+      a.appendChild(ring);
+      a.appendChild(name);
+      a.addEventListener('click', function (e) {
+        e.preventDefault();
+        try { sessionStorage.setItem('igmin_story_user', item.name); } catch (x) {}
+        go(a.href, false);
+      });
+      list.appendChild(a);
+    });
+  }
+
+  function buildStories() {
+    var list = document.getElementById('igmin-stories');
+    if (location.pathname !== '/') {
+      if (list) list.remove();
+      return;
+    }
+    var links = Array.prototype.filter.call(document.querySelectorAll('a[href^="/stories/"]'), function (a) {
+      return !a.closest('#igmin-stories') && !a.closest('article');
+    });
+    var items = [];
+    var have = {};
+    links.forEach(function (a) {
+      var u = storyUser(a.getAttribute('href'));
+      if (u && !have[u]) { have[u] = true; items.push({ name: u, unseen: true }); }
+    });
+
+    var anchor = null, tray = null, message = null;
+    if (items.length) {
+      tray = findTray(links);
+      anchor = tray;
+    } else {
+      fetchStoryNames();
+      if (apiState === 'idle' || apiState === 'loading') return;
+      var container = feedContainer();
+      if (!container) return;
+      anchor = feedSlot(document.querySelector('article'), container);
+      if (apiState === 'failed') message = 'not available right now';
+      else if (!apiNames.length) message = 'none right now';
+      else items = apiNames;
+    }
+
+    if (!list) {
+      list = document.createElement('div');
+      list.id = 'igmin-stories';
+      anchor.parentNode.insertBefore(list, anchor);
+    }
+    renderStories(list, items, message);
+    if (tray) tray.style.setProperty('display', 'none', 'important');
+  }
+
+  var scheduled = false;
+  var observer = new MutationObserver(function () {
+    if (scheduled) return;
+    scheduled = true;
+    requestAnimationFrame(function () {
+      scheduled = false;
+      document.documentElement.classList.toggle('igmin-create', isCreating());
+      hideNav();
+      limitFeed();
+      buildStories();
+    });
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+
+  // ---------- Update check: tells you when Instagram changed something ----------
+  var HEALTH_DELAY_MS = 8000;
+  var healthTimer = null;
+  var lastHref = location.href;
+
+  function scheduleHealth() {
+    clearTimeout(healthTimer);
+    healthTimer = setTimeout(healthCheck, HEALTH_DELAY_MS);
+  }
+
+  function healthCheck() {
+    if (location.pathname !== '/') return;
+    if (gateEl || document.visibilityState !== 'visible') { scheduleHealth(); return; }
+    var problems = [];
+    if (!document.querySelector('article')) problems.push('the feed');
+    if (!document.querySelector('[data-igmin-row]')) problems.push('the bottom menu (hidden icons may be back)');
+    if (!document.getElementById('igmin-create') && !nativeCreate()) problems.push('the create button');
+    if (apiState === 'failed') problems.push('the stories row');
+    if (!problems.length) return;
+    var key = today() + ':' + problems.join(',');
+    try { if (localStorage.getItem('igmin_health') === key) return; } catch (e) {}
+    showHealth(problems, key);
+  }
+
+  function showHealth(problems, key) {
+    if (document.getElementById('igmin-health')) return;
+    var box = document.createElement('div');
+    box.id = 'igmin-health';
+    box.textContent = 'Instagram minimal: ' + problems.join(', ') +
+      ' stopped working, probably after an Instagram update. Tell Claude what you see.';
+    var close = document.createElement('button');
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Dismiss');
+    close.addEventListener('click', function () {
+      try { localStorage.setItem('igmin_health', key); } catch (e) {}
+      box.remove();
+    });
+    box.appendChild(close);
+    document.documentElement.appendChild(box);
+  }
+
+  scheduleHealth();
+  setInterval(function () {
+    if (location.href !== lastHref) { lastHref = location.href; scheduleHealth(); }
+  }, 1000);
+})();
