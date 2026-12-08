@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.0
+// @version      3.1
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -66,9 +66,17 @@
   function allowedReel() {
     try { return sessionStorage.getItem('igmin_reel'); } catch (e) { return null; }
   }
+  // A reel someone sent you in a chat counts the same way: tapping it in the chat
+  // plays that one reel only (swiping on to other reels is still blocked).
+  function inChat(path) { return /^\/direct\/t\//.test(path || ''); }
+  function cameFromChat() {
+    try { return !!document.referrer && inChat(new URL(document.referrer).pathname); } catch (e) { return false; }
+  }
+  function allowReel(id) { try { sessionStorage.setItem('igmin_reel', id); } catch (e) {} }
+
   var openedReel = reelId(location.pathname);
   var sharedReel = !!openedReel && !internalArrival;
-  if (sharedReel) { try { sessionStorage.setItem('igmin_reel', openedReel); } catch (e) {} }
+  if (openedReel && (sharedReel || cameFromChat())) allowReel(openedReel);
 
   // ---------- Redirects ----------
   function isBlockedPath(path) {
@@ -119,6 +127,8 @@
         try {
           var u = new URL(url, location.href);
           if (u.origin === location.origin) {
+            var rid = reelId(u.pathname);
+            if (rid && inChat(location.pathname)) allowReel(rid);
             if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
             if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
             if (storyBlocked(u.pathname)) { go(HOME_FEED, true); return; }
@@ -472,19 +482,61 @@
   // ---------- Stories: plain list of names ----------
   var apiNames = null;       // usernames from Instagram's own stories request
   var apiState = 'idle';     // idle | loading | done | failed
+  var apiError = '';         // why the last stories request failed (for reports)
+  var apiTries = 0;
+
+  function cookie(name) {
+    var m = document.cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]*)'));
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+
+  // The headers Instagram's own page sends with this request.
+  function storyHeaders() {
+    var h = { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest', 'X-ASBD-ID': '129477' };
+    var csrf = cookie('csrftoken');
+    if (csrf) h['X-CSRFToken'] = csrf;
+    var claim = '0';
+    try { claim = sessionStorage.getItem('www-claim-v2') || '0'; } catch (e) {}
+    h['X-IG-WWW-Claim'] = claim;
+    return h;
+  }
+
+  // In Firefox the script may run apart from the page; then the page's own fetch
+  // (content.fetch) sends the request exactly as Instagram would. Otherwise the normal one.
+  function fetchers() {
+    var list = [];
+    try { if (typeof content !== 'undefined' && content && typeof content.fetch === 'function') list.push(content.fetch.bind(content)); } catch (e) {}
+    list.push(fetch.bind(window));
+    return list;
+  }
+
+  function getTray() {
+    var fs = fetchers();
+    var errors = [];
+    function attempt(i) {
+      if (i >= fs.length) return Promise.reject(new Error(errors.join(', ')));
+      return Promise.resolve().then(function () {
+        return fs[i]('/api/v1/feed/reels_tray/', { credentials: 'include', headers: storyHeaders() });
+      }).then(function (r) {
+        if (!r.ok) throw new Error('status ' + r.status);
+        return r.text();
+      }).then(function (t) {
+        try { return JSON.parse(t); } catch (e) { throw new Error('not json'); }
+      }).catch(function (e) {
+        errors.push(String((e && e.message) || e).slice(0, 60));
+        return attempt(i + 1);
+      });
+    }
+    return attempt(0);
+  }
 
   // The following-only feed has no stories row, so ask for the list the same way
   // Instagram's own page does (an unofficial request that may change without notice).
   function fetchStoryNames() {
     if (apiState !== 'idle') return;
     apiState = 'loading';
-    fetch('/api/v1/feed/reels_tray/', {
-      credentials: 'include',
-      headers: { 'X-IG-App-ID': '936619743392459', 'X-Requested-With': 'XMLHttpRequest' }
-    }).then(function (r) {
-      if (!r.ok) throw new Error('status ' + r.status);
-      return r.json();
-    }).then(function (data) {
+    apiTries++;
+    getTray().then(function (data) {
       var out = [];
       var have = {};
       (data.tray || []).forEach(function (t) {
@@ -497,9 +549,12 @@
       apiNames = out;
       apiState = 'done';
       buildStories();
-    }).catch(function () {
+    }).catch(function (e) {
+      apiError = String((e && e.message) || e);
       apiState = 'failed';
       buildStories();
+      // One more try a little later (Instagram is sometimes not ready yet).
+      if (apiTries < 2) setTimeout(function () { apiState = 'idle'; buildStories(); }, 5000);
     });
   }
 
@@ -670,6 +725,15 @@
   });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 
+  // Also tidy up every few seconds: if the page goes quiet while the menu was still
+  // being laid out, the observer alone would never get a second chance.
+  function tidyMenu() {
+    if (document.visibilityState !== 'visible') return;
+    hideNav();
+  }
+  setInterval(tidyMenu, 3000);
+  window.addEventListener('resize', tidyMenu);
+
   // ---------- Update check: tells you when Instagram changed something ----------
   var HEALTH_DELAY_MS = 8000;
   var REPO = 'twysie-arc/instagram-minimal';
@@ -687,13 +751,14 @@
     if (!document.querySelector('article')) problems.push('the feed');
     if (!document.querySelector('[data-igmin-row]')) problems.push('the bottom menu (hidden icons may be back)');
     if (!document.getElementById('igmin-create') && !nativeCreate()) problems.push('the create button');
-    if (apiState === 'failed') problems.push('the stories row');
+    if (apiState === 'failed' && apiTries >= 2) problems.push('the stories row');
     return problems;
   }
 
   function healthCheck() {
     if (location.pathname !== '/') return;
     if (gateEl || document.visibilityState !== 'visible') { scheduleHealth(); return; }
+    tidyMenu();               // make sure the menu had its turn before judging it
     var problems = currentProblems();
     if (!problems.length) return;
     var key = today() + ':' + problems.join(',');
@@ -750,6 +815,7 @@
       postLinks: document.querySelectorAll('a[href*="/p/"]').length,
       storyLinks: document.querySelectorAll('a[href^="/stories/"]').length,
       storiesRequest: apiState,
+      storiesError: apiError,
       bottomBarFound: !!bar,
       bottomBarIcons: barLabels,
       createFound: !!nativeCreate(),
