@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.1
+// @version      3.2
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -102,10 +102,32 @@
     try { return sessionStorage.getItem('igmin_story_user') !== u; } catch (e) { return false; }
   }
 
+  // A story you tap inside your messages (a chat, or the chat list) opens too:
+  // that one person only. When the viewer tries to roll on to someone else,
+  // or you close it, you land back in your messages.
+  function inDirect(path) { return /^\/direct\//.test(path || ''); }
+  function allowStoryFromDirect(user, from) {
+    try {
+      sessionStorage.setItem('igmin_story_user', user);
+      sessionStorage.setItem('igmin_story_back', from);
+    } catch (e) {}
+  }
+  // Where to go when the viewer tries to move to another person's stories.
+  function storyExit() {
+    var back = null;
+    try { back = sessionStorage.getItem('igmin_story_back'); } catch (e) {}
+    return back && inDirect(back) ? back : HOME_FEED;
+  }
+
   // A fresh page load of a story page counts as your deliberate choice.
   try {
     var openedUser = storyUser(location.pathname);
     if (openedUser) sessionStorage.setItem('igmin_story_user', openedUser);
+  } catch (e) {}
+  // ...and if that page was opened from your messages, closing it leads back there.
+  try {
+    var refPath = document.referrer ? new URL(document.referrer).pathname : '';
+    if (openedUser && inDirect(refPath)) allowStoryFromDirect(openedUser, refPath);
   } catch (e) {}
 
   function check() {
@@ -114,7 +136,7 @@
     } else if (needsFollowingVariant(new URL(location.href))) {
       go(HOME_FEED, true);
     } else if (storyBlocked(location.pathname)) {
-      go(HOME_FEED, true);
+      go(storyExit(), true);
     }
   }
   check();
@@ -129,9 +151,11 @@
           if (u.origin === location.origin) {
             var rid = reelId(u.pathname);
             if (rid && inChat(location.pathname)) allowReel(rid);
+            var sid = storyUser(u.pathname);
+            if (sid && inDirect(location.pathname)) allowStoryFromDirect(sid, location.pathname);
             if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
             if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
-            if (storyBlocked(u.pathname)) { go(HOME_FEED, true); return; }
+            if (storyBlocked(u.pathname)) { go(storyExit(), true); return; }
           }
         } catch (e) {}
       }
@@ -650,7 +674,10 @@
       a.appendChild(name);
       a.addEventListener('click', function (e) {
         e.preventDefault();
-        try { sessionStorage.setItem('igmin_story_user', item.name); } catch (x) {}
+        try {
+          sessionStorage.setItem('igmin_story_user', item.name);
+          sessionStorage.removeItem('igmin_story_back');
+        } catch (x) {}
         go(a.href, false);
       });
       list.appendChild(a);
