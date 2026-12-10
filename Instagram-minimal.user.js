@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.2
+// @version      3.3
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -112,11 +112,27 @@
       sessionStorage.setItem('igmin_story_back', from);
     } catch (e) {}
   }
+  // A story you tap on someone's own profile page (their picture) opens too:
+  // that one person only, whether you follow them or not. When the viewer tries
+  // to roll on to someone else, or you close it, you land back on that profile.
+  var NOT_PROFILES = ['', 'direct', 'stories', 'explore', 'reels', 'reel', 'p', 'tv',
+    'accounts', 'directory', 'web', 'about', 'legal', 'challenge', 'emails', 'session'];
+  function profileOf(path) {
+    var m = (path || '').match(/^\/([^\/?#]+)/);
+    if (!m) return null;
+    var name = m[1];
+    try { name = decodeURIComponent(name); } catch (e) {}
+    name = name.toLowerCase();
+    return NOT_PROFILES.indexOf(name) === -1 ? name : null;
+  }
+  function onOwnProfile(user, path) {
+    return !!user && profileOf(path) === String(user).toLowerCase();
+  }
   // Where to go when the viewer tries to move to another person's stories.
   function storyExit() {
     var back = null;
     try { back = sessionStorage.getItem('igmin_story_back'); } catch (e) {}
-    return back && inDirect(back) ? back : HOME_FEED;
+    return back && (inDirect(back) || profileOf(back)) ? back : HOME_FEED;
   }
 
   // A fresh page load of a story page counts as your deliberate choice.
@@ -127,7 +143,7 @@
   // ...and if that page was opened from your messages, closing it leads back there.
   try {
     var refPath = document.referrer ? new URL(document.referrer).pathname : '';
-    if (openedUser && inDirect(refPath)) allowStoryFromDirect(openedUser, refPath);
+    if (openedUser && (inDirect(refPath) || onOwnProfile(openedUser, refPath))) allowStoryFromDirect(openedUser, refPath);
   } catch (e) {}
 
   function check() {
@@ -152,7 +168,7 @@
             var rid = reelId(u.pathname);
             if (rid && inChat(location.pathname)) allowReel(rid);
             var sid = storyUser(u.pathname);
-            if (sid && inDirect(location.pathname)) allowStoryFromDirect(sid, location.pathname);
+            if (sid && (inDirect(location.pathname) || onOwnProfile(sid, location.pathname))) allowStoryFromDirect(sid, location.pathname);
             if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
             if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
             if (storyBlocked(u.pathname)) { go(storyExit(), true); return; }
