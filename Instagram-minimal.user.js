@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.3
+// @version      3.4
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -846,6 +846,20 @@
       var l = (svg.getAttribute('aria-label') || '').trim();
       if (l && l.length < 40 && labels.indexOf(l) === -1) labels.push(l);
     });
+    // Pictures on the page and how many of them can't be seen (hidden, see-through or
+    // zero size), to tell whether the script or Instagram is hiding something.
+    var images = 0, imagesInvisible = 0;
+    document.querySelectorAll('img, video').forEach(function (m) {
+      if (m.closest('#igmin-gate, #igmin-stories, #igmin-form, #igmin-health')) return;
+      images++;
+      var r = m.getBoundingClientRect();
+      var hidden = r.width === 0 || r.height === 0;
+      for (var n = m, i = 0; n && n.nodeType === 1 && i < 8 && !hidden; n = n.parentElement, i++) {
+        var cs = getComputedStyle(n);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') hidden = true;
+      }
+      if (hidden) imagesInvisible++;
+    });
     var bar = document.querySelector('[data-igmin-row]');
     var barLabels = [];
     if (bar) bar.querySelectorAll('svg[aria-label]').forEach(function (svg) { barLabels.push(svg.getAttribute('aria-label')); });
@@ -857,6 +871,9 @@
       articles: document.querySelectorAll('article').length,
       postLinks: document.querySelectorAll('a[href*="/p/"]').length,
       storyLinks: document.querySelectorAll('a[href^="/stories/"]').length,
+      images: images,
+      imagesInvisible: imagesInvisible,
+      hiddenByScript: document.querySelectorAll('[data-igmin-hidden]').length,
       storiesRequest: apiState,
       storiesError: apiError,
       bottomBarFound: !!bar,
