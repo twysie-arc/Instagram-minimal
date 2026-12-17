@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.4
+// @version      3.5
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -146,12 +146,46 @@
     if (openedUser && (inDirect(refPath) || onOwnProfile(openedUser, refPath))) allowStoryFromDirect(openedUser, refPath);
   } catch (e) {}
 
+  // Remembers what you tapped: a reel in a chat, a story in your messages or on
+  // that person's own profile. Only that one reel or person is allowed.
+  function noteMove(from, to) {
+    var rid = reelId(to);
+    if (rid && inChat(from)) allowReel(rid);
+    var sid = storyUser(to);
+    if (sid && (inDirect(from) || onOwnProfile(sid, from))) allowStoryFromDirect(sid, from);
+  }
+
+  // For reports: which kind of page was sent away, and from where (no names, no links).
+  function pageKind(path) {
+    if (path === '/') return 'home';
+    if (inChat(path)) return 'chat';
+    if (inDirect(path)) return 'messages';
+    if (reelId(path)) return 'reel';
+    if (/^\/stories\//.test(path)) return 'story';
+    if (/^\/p\//.test(path)) return 'post';
+    return profileOf(path) ? 'profile' : 'other';
+  }
+  function noteRedirect(from, to) {
+    try { sessionStorage.setItem('igmin_bounce', pageKind(from) + ' > ' + pageKind(to)); } catch (e) {}
+  }
+
+  // Firefox may run this script apart from the page. Then the history guard below never
+  // sees Instagram's own page changes, so the page you were on is remembered here as well.
+  var lastPath = location.pathname;
+  var cameFrom = lastPath;
   function check() {
-    if (isBlockedPath(location.pathname)) {
+    var path = location.pathname;
+    if (path !== lastPath) {
+      noteMove(lastPath, path);
+      cameFrom = lastPath;
+      lastPath = path;
+    }
+    if (isBlockedPath(path) || storyBlocked(path)) noteRedirect(cameFrom, path);
+    if (isBlockedPath(path)) {
       go(DM_HOME, true);
     } else if (needsFollowingVariant(new URL(location.href))) {
       go(HOME_FEED, true);
-    } else if (storyBlocked(location.pathname)) {
+    } else if (storyBlocked(path)) {
       go(storyExit(), true);
     }
   }
@@ -165,10 +199,8 @@
         try {
           var u = new URL(url, location.href);
           if (u.origin === location.origin) {
-            var rid = reelId(u.pathname);
-            if (rid && inChat(location.pathname)) allowReel(rid);
-            var sid = storyUser(u.pathname);
-            if (sid && (inDirect(location.pathname) || onOwnProfile(sid, location.pathname))) allowStoryFromDirect(sid, location.pathname);
+            noteMove(location.pathname, u.pathname);
+            if (isBlockedPath(u.pathname) || storyBlocked(u.pathname)) noteRedirect(location.pathname, u.pathname);
             if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
             if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
             if (storyBlocked(u.pathname)) { go(storyExit(), true); return; }
@@ -179,6 +211,8 @@
     };
   });
   window.addEventListener('popstate', check);
+  // Runs before Instagram reacts to a tap, so the page you tapped on is always known.
+  window.addEventListener('click', check, true);
   setInterval(check, 1000);
 
   // ---------- Black and white, calm ----------
@@ -863,9 +897,12 @@
     var bar = document.querySelector('[data-igmin-row]');
     var barLabels = [];
     if (bar) bar.querySelectorAll('svg[aria-label]').forEach(function (svg) { barLabels.push(svg.getAttribute('aria-label')); });
+    var lastRedirect = '';
+    try { lastRedirect = sessionStorage.getItem('igmin_bounce') || ''; } catch (e) {}
     var info = {
       script: (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || 'unknown',
       problems: problems,
+      lastRedirect: lastRedirect,
       page: location.pathname + location.search,
       screen: window.innerWidth + 'x' + window.innerHeight,
       articles: document.querySelectorAll('article').length,
