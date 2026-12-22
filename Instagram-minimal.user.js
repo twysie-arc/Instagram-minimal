@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.5
+// @version      3.6
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -20,6 +20,7 @@
   var POST_LIMIT = 5;                       // newest posts shown in the feed
   var HOME_FEED = '/?variant=following';    // feed with only accounts you follow
   var DM_HOME = '/direct/inbox/';
+  var FOLLOW_REQUESTS = '/accounts/activity/?followRequests=1';
 
   // Paths that always redirect to your messages.
   var BLOCKED = ['/explore', '/reels', '/reel/', '/directory', '/web/search'];
@@ -99,6 +100,7 @@
   function storyBlocked(path) {
     var u = storyUser(path);
     if (!u) return false;
+    if (typeof isCreating === 'function' && isCreating()) return false;  // your own story being made
     try { return sessionStorage.getItem('igmin_story_user') !== u; } catch (e) { return false; }
   }
 
@@ -115,7 +117,7 @@
   // A story you tap on someone's own profile page (their picture) opens too:
   // that one person only, whether you follow them or not. When the viewer tries
   // to roll on to someone else, or you close it, you land back on that profile.
-  var NOT_PROFILES = ['', 'direct', 'stories', 'explore', 'reels', 'reel', 'p', 'tv',
+  var NOT_PROFILES = ['', 'create', 'direct', 'stories', 'explore', 'reels', 'reel', 'p', 'tv',
     'accounts', 'directory', 'web', 'about', 'legal', 'challenge', 'emails', 'session'];
   function profileOf(path) {
     var m = (path || '').match(/^\/([^\/?#]+)/);
@@ -153,11 +155,28 @@
     if (rid && inChat(from)) allowReel(rid);
     var sid = storyUser(to);
     if (sid && (inDirect(from) || onOwnProfile(sid, from))) allowStoryFromDirect(sid, from);
+    // Right after making a story, Instagram may show it to you: that one is yours, let it open.
+    if (sid && /^\/create/.test(from || '')) allowStoryFromDirect(sid, HOME_FEED);
+  }
+
+  // While a create window (or any pop-up) is open on the following feed, Instagram may
+  // briefly drop "?variant=following" from the address. Reloading then would throw away
+  // the photo or video you picked, so only the address is put right, without a reload.
+  function onFollowingHome() {
+    return location.pathname === '/' && new URLSearchParams(location.search).get('variant') === 'following';
+  }
+  function busyOnHome() {
+    try { return isCreating() || !!document.querySelector('[role="dialog"]'); } catch (e) { return false; }
+  }
+  function withFollowing(u) {
+    u.searchParams.set('variant', 'following');
+    return u.pathname + u.search + u.hash;
   }
 
   // For reports: which kind of page was sent away, and from where (no names, no links).
   function pageKind(path) {
     if (path === '/') return 'home';
+    if (/^\/create/.test(path)) return 'create';
     if (inChat(path)) return 'chat';
     if (inDirect(path)) return 'messages';
     if (reelId(path)) return 'reel';
@@ -173,6 +192,7 @@
   // sees Instagram's own page changes, so the page you were on is remembered here as well.
   var lastPath = location.pathname;
   var cameFrom = lastPath;
+  var wasFollowingHome = false;
   function check() {
     var path = location.pathname;
     if (path !== lastPath) {
@@ -180,14 +200,22 @@
       cameFrom = lastPath;
       lastPath = path;
     }
+    var here = new URL(location.href);
     if (isBlockedPath(path) || storyBlocked(path)) noteRedirect(cameFrom, path);
     if (isBlockedPath(path)) {
       go(DM_HOME, true);
-    } else if (needsFollowingVariant(new URL(location.href))) {
-      go(HOME_FEED, true);
+    } else if (needsFollowingVariant(here)) {
+      if (wasFollowingHome && busyOnHome()) {
+        try { history.replaceState(history.state, '', withFollowing(here)); }
+        catch (e) { noteRedirect(cameFrom, path); go(HOME_FEED, true); }
+      } else {
+        noteRedirect(cameFrom, path);
+        go(HOME_FEED, true);
+      }
     } else if (storyBlocked(path)) {
       go(storyExit(), true);
     }
+    wasFollowingHome = onFollowingHome();
   }
   check();
 
@@ -202,7 +230,15 @@
             noteMove(location.pathname, u.pathname);
             if (isBlockedPath(u.pathname) || storyBlocked(u.pathname)) noteRedirect(location.pathname, u.pathname);
             if (isBlockedPath(u.pathname)) { go(DM_HOME, true); return; }
-            if (needsFollowingVariant(u)) { go(HOME_FEED, false); return; }
+            if (needsFollowingVariant(u)) {
+              if (onFollowingHome() && busyOnHome()) {
+                var args = Array.prototype.slice.call(arguments);
+                args[2] = withFollowing(u);
+                return orig.apply(this, args);
+              }
+              noteRedirect(location.pathname, u.pathname);
+              go(HOME_FEED, false); return;
+            }
             if (storyBlocked(u.pathname)) { go(storyExit(), true); return; }
           }
         } catch (e) {}
@@ -661,16 +697,18 @@
     return '#fff';
   }
 
-  // "Your story": opens Instagram's normal story creation.
+  // "Your story": opens Instagram's normal story creation. The following feed has no
+  // story button of Instagram's own, and the old story address no longer works on its own
+  // (it bounced back to the feed), so Instagram's create button is used instead.
   function openStoryCreate() {
     var own = null;
     document.querySelectorAll('button, [role="button"], a').forEach(function (el) {
       if (own || el.closest('#igmin-stories')) return;
       var t = (el.textContent || '').trim().toLowerCase();
-      if (t === 'your story' || t === 'deine story') own = el;
+      if (t === 'your story' || t === 'deine story' || t === 'ihre story') own = el;
     });
     if (own) { own.click(); return; }
-    go('/create/story/', false);
+    openCreate();
   }
 
   function yourStoryItem() {
@@ -980,6 +1018,8 @@
   try {
     if (typeof GM_registerMenuCommand === 'function') {
       GM_registerMenuCommand('Report a problem', openReportForm);
+      // People asking to follow you (only that list, not the notifications).
+      GM_registerMenuCommand('Follow requests', function () { go(FOLLOW_REQUESTS, false); });
     }
   } catch (e) {}
 
