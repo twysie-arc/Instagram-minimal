@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Instagram minimal
 // @namespace    local.instagram.minimal
-// @version      3.6
+// @version      3.7
 // @noframes
 // @description  Calm Instagram web: following-only feed showing only the newest 5 posts, no Reels, no Explore, no notifications, no way out of the following feed. Reels shared from other apps play. Messages, profile, posts and stories stay.
 // @match        https://www.instagram.com/*
@@ -289,23 +289,23 @@
     'a[href="/reels/"], a[href$="/reels/"], a[href^="/reel/"], a[href^="/explore/"], a[href*="/liked_by/"] { display: none !important; }',
     // The pause screen before Instagram opens
     '#igmin-gate { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483647; background: #000; color: #d8d8d8; display: flex; align-items: center; justify-content: center; opacity: 1; transition: opacity 0.8s ease !important; }',
-    '#igmin-gate .igmin-box { text-align: center; padding: 0 32px; }',
-    '#igmin-gate .igmin-text { font: italic 300 clamp(26px, 7vw, 42px)/1.3 Georgia, "Times New Roman", serif !important; letter-spacing: 0.02em; opacity: 0; animation: igmin-in 1.8s ease forwards !important; }',
-    '#igmin-gate .igmin-big { font-size: clamp(34px, 10vw, 60px) !important; animation: igmin-in 1.8s ease forwards, igmin-out 0.9s ease forwards !important; animation-delay: 0s, var(--igmin-out-at, 4s) !important; }',
-    '@keyframes igmin-out { to { opacity: 0; } }',
-    '#igmin-gate .igmin-line { height: 1px; width: 120px; margin: 40px auto 0; background: #666; transform-origin: left center; animation: igmin-line 10s linear forwards !important; }',
-    '@keyframes igmin-in { to { opacity: 1; } }',
-    '@keyframes igmin-line { from { transform: scaleX(1); } to { transform: scaleX(0); } }'
+    '#igmin-gate .igmin-box { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 28px; }',
+    '#igmin-gate svg { width: min(44vw, 30vh, 190px); height: auto; overflow: visible; }',
+    '#igmin-gate .igmin-ask { margin-top: 34px; min-height: 1.3em; font: italic 300 clamp(26px, 7vw, 40px)/1.3 Georgia, "Times New Roman", serif !important; letter-spacing: 0.02em; opacity: 0; }',
+    '#igmin-gate .igmin-quote { margin-top: 26px; max-width: 300px; font: italic 13px/1.7 Georgia, "Times New Roman", serif !important; letter-spacing: 0.08em; color: #8c8c8c; }',
+    '#igmin-gate .igmin-quote span { opacity: 0; }'
   ].join('\n');
   document.documentElement.appendChild(style);
 
-  // ---------- Pause screen: "What are you here for?" ----------
+  // ---------- Pause screen: a rose opening, then "What are you here for?" ----------
+  // Under the rose ("sub rosa", the old sign for what is kept secret) a quote from
+  // The Kybalion drifts past one word at a time, never all readable at once.
   var GATE_SECONDS = 10;          // how long the screen stays
   var GATE_COOLDOWN_MIN = 2;      // after a finished pause, fresh opens within this time skip it
   var GATE_AWAY_MIN = 3;          // away from Instagram this long = opening it again
-  var GATE_FIRST_SECONDS = 5;     // how long the first line stays before the question
-  var GATE_FIRST = 'The next day was yesterday.';
+  var GATE_QUOTE = 'The lips of wisdom are closed, except to the ears of Understanding.';
   var GATE_TEXT = 'What are you here for?';
+  var GATE_ASK_AT = 7.6;          // seconds until the question appears
   var gateEl = null;
 
   function gateRecentlyDone(minutes) {
@@ -333,41 +333,91 @@
     return !!document.querySelector('[role="dialog"] input[type="file"], [role="dialog"] canvas, [role="dialog"] textarea');
   }
 
+  // The rose: petals fold up as a bud and open slowly. Moved by the script itself
+  // (not CSS animations), so the page's "no animations" rule cannot stop it.
+  var SVGNS = 'http://www.w3.org/2000/svg';
+  var PETAL = 'M0 0 C -26 -12 -26 -52 0 -64 C 26 -52 26 -12 0 0 Z';
+  // [angle when closed, angle when open, size when closed, size when open], back to front
+  var PETALS = [[-8, -50, 0.74, 0.92], [8, 50, 0.74, 0.92], [-6, -32, 0.8, 1.0], [6, 32, 0.8, 1.0],
+    [-4, -15, 0.86, 1.0], [4, 15, 0.86, 1.0], [-3, -6, 0.72, 0.84], [3, 6, 0.72, 0.84], [0, 0, 0.62, 0.66]];
+
+  function svgEl(name, attrs) {
+    var el = document.createElementNS(SVGNS, name);
+    Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    return el;
+  }
+
+  function roseSvg() {
+    var line = { fill: 'none', stroke: '#cfcfcf', 'stroke-width': '1.1', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' };
+    var svg = svgEl('svg', { viewBox: '0 0 200 260', 'aria-hidden': 'true' });
+    svg.appendChild(svgEl('path', Object.assign({ d: 'M100 140 C 97 175 104 212 100 252' }, line)));
+    svg.appendChild(svgEl('path', Object.assign({ d: 'M100 196 C 86 182 70 182 58 192 C 72 204 88 204 100 196 Z M100 196 C 84 194 72 193 58 192' }, line)));
+    svg.appendChild(svgEl('path', Object.assign({ d: 'M101 222 C 115 208 131 208 143 218 C 129 230 113 230 101 222 Z M101 222 C 117 220 129 219 143 218' }, line)));
+    svg.appendChild(svgEl('path', Object.assign({ d: 'M99 170 l -7 -4 M102 236 l 7 -3' }, line)));
+    var head = svgEl('g', { transform: 'translate(100 140)' });
+    var petals = PETALS.map(function () {
+      var p = svgEl('path', Object.assign({ d: PETAL }, line, { fill: '#000' }));
+      head.appendChild(p);
+      return p;
+    });
+    // the tightly wound heart of the flower
+    head.appendChild(svgEl('path', Object.assign({ d: 'M0 -24 C -7 -27 -9 -36 -2 -40 C 5 -43 10 -36 6 -31 C 3 -28 -1 -31 1 -34' }, line)));
+    svg.appendChild(head);
+    return { svg: svg, petals: petals };
+  }
+
+  function ease(x) { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); }
+
   function showGate() {
     if (gateEl || isCreating()) return;
     var gate = document.createElement('div');
     gate.id = 'igmin-gate';
     var box = document.createElement('div');
     box.className = 'igmin-box';
-    var first = document.createElement('div');
-    first.className = 'igmin-text igmin-big';
-    first.textContent = GATE_FIRST;
-    first.style.setProperty('--igmin-out-at', Math.max(0, GATE_FIRST_SECONDS - 0.9) + 's');
-    var text = document.createElement('div');
-    text.className = 'igmin-text';
-    text.textContent = GATE_TEXT;
-    text.style.display = 'none';
-    var line = document.createElement('div');
-    line.className = 'igmin-line';
-    line.style.display = 'none';
-    line.style.setProperty('animation-duration', Math.max(1, GATE_SECONDS - GATE_FIRST_SECONDS) + 's', 'important');
-    box.appendChild(first);
-    box.appendChild(text);
-    box.appendChild(line);
+    var rose = roseSvg();
+    rose.svg.style.opacity = '0';
+    var ask = document.createElement('div');
+    ask.className = 'igmin-ask';
+    ask.textContent = GATE_TEXT;
+    var quote = document.createElement('div');
+    quote.className = 'igmin-quote';
+    var words = GATE_QUOTE.split(' ').map(function (w, i) {
+      var span = document.createElement('span');
+      span.textContent = w;
+      quote.appendChild(span);
+      if (i < GATE_QUOTE.split(' ').length - 1) quote.appendChild(document.createTextNode(' '));
+      return span;
+    });
+    box.appendChild(rose.svg);
+    box.appendChild(ask);
+    box.appendChild(quote);
     gate.appendChild(box);
     document.documentElement.appendChild(gate);
     gateEl = gate;
 
     var start = Date.now();
-    var secondShown = false;
+    function draw() {
+      if (gateEl !== gate) return;
+      var t = (Date.now() - start) / 1000;
+      rose.svg.style.opacity = String(ease(t / 1.4));
+      var k = ease((t - 0.3) / 7.2);   // how far the rose has opened
+      rose.petals.forEach(function (p, i) {
+        var v = PETALS[i];
+        var a = v[0] + (v[1] - v[0]) * k, sc = v[2] + (v[3] - v[2]) * k;
+        p.setAttribute('transform', 'rotate(' + a.toFixed(2) + ') scale(' + sc.toFixed(3) + ')');
+      });
+      // each word comes and goes: only a few are visible at any moment
+      words.forEach(function (w, i) {
+        var u = t - (1.6 + i * 0.4);
+        var o = u < 0 ? 0 : u < 0.6 ? u / 0.6 : u < 1.4 ? 1 : u < 2.2 ? 1 - (u - 1.4) / 0.8 : 0;
+        w.style.opacity = (o * 0.6).toFixed(3);
+      });
+      ask.style.opacity = String(ease((t - GATE_ASK_AT) / 1.2));
+      requestAnimationFrame(draw);
+    }
+    draw();
+
     var timer = setInterval(function () {
-      // Second screen: the question, with the shrinking line.
-      if (!secondShown && Date.now() - start >= GATE_FIRST_SECONDS * 1000) {
-        secondShown = true;
-        first.style.display = 'none';
-        text.style.display = '';
-        line.style.display = '';
-      }
       // If the page removed the screen while it should be up, put it back.
       if (!gate.isConnected && Date.now() - start < GATE_SECONDS * 1000) {
         document.documentElement.appendChild(gate);
@@ -376,7 +426,7 @@
       clearInterval(timer);
       try { localStorage.setItem('igmin_gate', String(Date.now())); } catch (e) {}
       gate.style.opacity = '0';
-      setTimeout(function () { gate.remove(); gateEl = null; }, 900);
+      setTimeout(function () { gate.remove(); if (gateEl === gate) gateEl = null; }, 900);
     }, 100);
   }
 

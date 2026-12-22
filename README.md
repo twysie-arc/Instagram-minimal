@@ -6,7 +6,7 @@ A Violentmonkey userscript for instagram.com in Firefox on Android.
 - No Reels, Explore, search or notifications (a reel link opened from another app still plays)
 - Stories as a row of plain circles; each opens only that person's stories
 - Create button and "Your story" for posting
-- A short "What are you here for?" pause when opening Instagram
+- A short pause when opening Instagram: a rose slowly opens, then "What are you here for?"
 
 Install: open the link below in Firefox with Violentmonkey and tap Install.
 
